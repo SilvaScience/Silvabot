@@ -162,7 +162,6 @@ class Avantes(QtCore.QThread):
 
     def correct_bg_checkbox_toggle(self,checked):
         """Changes background correction in get_intensities"""
-        print(checked)
         if self.correct_bg_checkbox:
             self.correct_bg_checkbox = False
         else:
