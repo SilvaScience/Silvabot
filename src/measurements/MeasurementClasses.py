@@ -799,6 +799,8 @@ class THzFunctionToolbox:
         daq_module.execute()
         start_time = time.time()
         while not daq_module.raw_module.finished():
+            if getattr(self, 'terminate', False):
+                return np.array([])
             # Calculate scan progress
             if self.scan_type == 'Continuous':
                 elapsed_time = time.time() - start_time
@@ -884,24 +886,25 @@ class THzFunctionToolbox:
 
             # Scanning loop: Move the stage to each target position, wait for the system to settle, measure the exact position, and acquire data
             for i in range(self.spec_length):
-                self.acquisition_number = i
-                self.sendParameter.emit('THz stage target position',self.THz_scan_array[i])  # Move the stage to ith target position
-                time.sleep(self.lock_in.time_constant * 3)                                   # Wait for the filter of the lock-in to settle
-                positions[i] = self.tstage.parameter_dict['THz stage position']              # Measure the exact position of the stage
-                if not self.imaging:
-                    voltages[i] = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module) # Acquire the voltage with the UHF lock-in
-                else:
-                    image = np.asarray(self.spectrometer.get_THz_intensities())                                        # Acquire the image from the Heliotis
-                    images.append(image)                                                                               # Append the imgage to images
-                    self.sendProgress.emit(100 * self.scan_number * (i + 1) / (self.spec_length * self.averageing_nb)) # Update the progress bar
-                
-                # Emit the acquired data to be plotted in real-time
-                if self.imaging:
-                    self.plotDataSignal.emit(positions[i:i + 1].copy(), image[np.newaxis, ...], False)
-                elif self.measurement_type == 'Linear':
-                    self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), False)
-                elif self.measurement_type == 'Pump-Probe':
-                    self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), self.PumpProbe_scan_number, False)
+                if not self.terminate:
+                    self.acquisition_number = i
+                    self.sendParameter.emit('THz stage target position',self.THz_scan_array[i])  # Move the stage to ith target position
+                    time.sleep(self.lock_in.time_constant * 3)                                   # Wait for the filter of the lock-in to settle
+                    positions[i] = self.tstage.parameter_dict['THz stage position']              # Measure the exact position of the stage
+                    if not self.imaging:
+                        voltages[i] = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module) # Acquire the voltage with the UHF lock-in
+                    else:
+                        image = np.asarray(self.spectrometer.get_THz_intensities())                                        # Acquire the image from the Heliotis
+                        images.append(image)                                                                               # Append the imgage to images
+                        self.sendProgress.emit(100 * self.scan_number * (i + 1) / (self.spec_length * self.averageing_nb)) # Update the progress bar
+                    
+                    # Emit the acquired data to be plotted in real-time
+                    if self.imaging:
+                        self.plotDataSignal.emit(positions[i:i + 1].copy(), image[np.newaxis, ...], False)
+                    elif self.measurement_type == 'Linear':
+                        self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), False)
+                    elif self.measurement_type == 'Pump-Probe':
+                        self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), self.PumpProbe_scan_number, False)
         
         # Return the acquired data
             if self.imaging:
@@ -939,6 +942,8 @@ class THzLinearMeasurement(QtCore.QThread):
     def __init__(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, imaging_checkbox, averaging):
         super(THzLinearMeasurement, self).__init__()
 
+        self.terminate = False
+
         # Store parameters
         THzFunctionToolbox.BasicParameterStorage(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, averaging, 'Linear', imaging_checkbox)
 
@@ -960,16 +965,18 @@ class THzLinearMeasurement(QtCore.QThread):
         v_sets = []               # Initialize a list of voltage arrays
         self.sendProgress.emit(0) # Emit the current progress which is 0%
         for i in range(self.averageing_nb):  # Performs the scan(s)
-            self.scan_number = i + 1
-            positions, voltages = THzFunctionToolbox.single_scan(self)
-            p_sets.append(positions)
-            v_sets.append(voltages)
-        if self.averageing_nb == 1:  # If no averaging, emit the data
-            self.plotDataSignal.emit(positions, voltages, True)
-        else:   # If there is averaging, calculate the averages and emit the result
-            t_mean = np.mean(p_sets, axis=0, keepdims=True)
-            X_mean = np.mean(v_sets, axis=0, keepdims=True)
-            self.plotDataSignal.emit(t_mean[0], X_mean[0], True)
+            if not self.terminate:
+                self.scan_number = i + 1
+                positions, voltages = THzFunctionToolbox.single_scan(self)
+                p_sets.append(positions)
+                v_sets.append(voltages)
+        if not self.terminate:
+            if self.averageing_nb == 1:  # If no averaging, emit the data
+                self.plotDataSignal.emit(positions, voltages, True)
+            else:   # If there is averaging, calculate the averages and emit the result
+                t_mean = np.mean(p_sets, axis=0, keepdims=True)
+                X_mean = np.mean(v_sets, axis=0, keepdims=True)
+                self.plotDataSignal.emit(t_mean[0], X_mean[0], True)
         self.sendProgress.emit(100)
 
     def plot_linear_THz_data(self, pos, voltages, save_data):
@@ -1040,6 +1047,7 @@ class THzLinearMeasurement(QtCore.QThread):
 
     def stop(self):
         self.terminate = True
+        print(time.strftime('%H:%M:%S') + ' Request Stop')
 
 # Class used to perform pump-probe THz measurements
 class THzPumpProbeMeasurement(QtCore.QThread):

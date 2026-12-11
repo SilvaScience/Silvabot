@@ -593,18 +593,17 @@ class MainInterface(QtWidgets.QMainWindow):
         return (1, point_count)
 
     def thz_linear_measurement(self):
-        imaging_checkbox = False
         if self.measurement_busy:
             print('Measurement not started, devices are busy')
             return
-        if imaging_checkbox:
+        if self.THzImaging_checkBox.isChecked():
             data_shape = self.devices['spectrometer'].spec_length
         else:
             data_shape = self.thz_spec_length_calc()
         self.start_measurement('THzLinearMeasurement',self.devices, self.thz_plot_widget, self.THz_lineEdit.text(), 
-                               self.THzScanSpeed_doubleSpinBox.value(), self.ContinuousScan_CheckBox.isChecked(), imaging_checkbox,
-                               self.THzAveraging_spinBox.value(), speclength=data_shape)
-        if imaging_checkbox:
+                               self.THzScanSpeed_doubleSpinBox.value(), self.ContinuousScan_CheckBox.isChecked(), 
+                               self.THzImaging_checkBox.isChecked(), self.THzAveraging_spinBox.value(), speclength=data_shape)
+        if self.THzImaging_checkBox.isChecked():
             self.DataHandling.spec = np.empty((0, data_shape[0], data_shape[1]))
 
     def thz_pump_probe_measurement(self):
