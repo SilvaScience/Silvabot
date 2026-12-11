@@ -266,6 +266,24 @@ class Heliotis(QtCore.QObject):
         #print(np.max(self.spectrum))
         return self.spectrum
 
+    def get_THz_intensities(self):
+            """ 
+            Purpose: Function to acquire intensities from the Heliotis camera for THz measurements
+                     that can be accessed from MeasurementClasses.
+            
+            Inputs: 
+                    None
+
+            Outputs: 
+                    self.spectrum: The acquired image from the Heliotis camera.   
+            """
+            self.new_spectrum = False
+            self.cmd_q.put({"type": "ACQUIRE","take_bg": self.take_bg,"wavelength": self.wavelength,"save": True,"folder": r"D:\DATA\BIGFOOT"})
+            while not self.new_spectrum:
+                time.sleep(0.05)
+            print(time.strftime("%H:%M:%S", time.localtime(time.time())) + ' Spectrum acquired')
+            return self.spectrum
+
     def write_command(self, cmd):
         """ Command to write to serial handles timeout by blocking serial commands
         Args:

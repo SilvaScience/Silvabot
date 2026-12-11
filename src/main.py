@@ -587,21 +587,31 @@ class MainInterface(QtWidgets.QMainWindow):
         self.scan_lenght = np.abs(self.final_pos - self.initial_pos)
         if self.ContinuousScan_CheckBox.isChecked():
             self.burst_duration = self.scan_lenght / self.THzScanSpeed_doubleSpinBox.value()
-            self.spec_length = int(self.burst_duration * 429.2 - 1)
+            point_count = int(self.burst_duration * 429.2 - 1)
         else:
-            self.spec_length = np.ceil(self.scan_lenght / self.scan_resolution).astype(int)
+            point_count = int(np.ceil(self.scan_lenght / self.scan_resolution))
+        return (1, point_count)
 
     def thz_linear_measurement(self):
-        self.thz_spec_length_calc()
+        imaging_checkbox = False
+        if self.measurement_busy:
+            print('Measurement not started, devices are busy')
+            return
+        if imaging_checkbox:
+            data_shape = self.devices['spectrometer'].spec_length
+        else:
+            data_shape = self.thz_spec_length_calc()
         self.start_measurement('THzLinearMeasurement',self.devices, self.thz_plot_widget, self.THz_lineEdit.text(), 
-                               self.THzScanSpeed_doubleSpinBox.value(), self.ContinuousScan_CheckBox.isChecked(),
-                               self.THzAveraging_spinBox.value(), speclength = self.spec_length)
+                               self.THzScanSpeed_doubleSpinBox.value(), self.ContinuousScan_CheckBox.isChecked(), imaging_checkbox,
+                               self.THzAveraging_spinBox.value(), speclength=data_shape)
+        if imaging_checkbox:
+            self.DataHandling.spec = np.empty((0, data_shape[0], data_shape[1]))
 
     def thz_pump_probe_measurement(self):
-        self.thz_spec_length_calc()            
         self.start_measurement('THzPumpProbeMeasurement',self.devices, self.thz_plot_widget, self.THz_lineEdit.text(), 
                                self.THzScanSpeed_doubleSpinBox.value(), self.ContinuousScan_CheckBox.isChecked(),
-                                self.THzAveraging_spinBox.value(), self.PumpProbeTHz_LineEdit.text(), speclength = self.spec_length)
+                                self.THzAveraging_spinBox.value(), self.PumpProbeTHz_LineEdit.text(),
+                                speclength = self.thz_spec_length_calc())
 
     def thz_FT(self):
         if self.measurement_busy:

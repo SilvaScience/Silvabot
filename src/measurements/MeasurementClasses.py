@@ -730,7 +730,7 @@ class CompressorMeasurement(QtCore.QThread):
 class THzFunctionToolbox:
 
     @staticmethod
-    def BasicParameterStorage(self, devices, plot_widget, THz_start_step_stop, scan_speed, continuous_checkbox, averaging, measurement_type, Pump_probe_start_step_stop=None):
+    def BasicParameterStorage(self, devices, plot_widget, THz_start_step_stop, scan_speed, continuous_checkbox, averaging, measurement_type, imaging_checkbox, Pump_probe_start_step_stop=None):
         """
         Purpose: Stores input values of the different THz measurements in self
         
@@ -749,6 +749,7 @@ class THzFunctionToolbox:
         
         self.tstage = devices['tstage']
         self.lock_in = devices['lock_in']
+        self.spectrometer = devices.get('spectrometer')
         self.scan_speed = scan_speed
         self.averageing_nb = averaging
         self.plot_widget = plot_widget
@@ -761,6 +762,7 @@ class THzFunctionToolbox:
         self.THz_scan_array = np.arange(self.THz_initial_pos, self.THz_final_pos + scan_step, scan_step)
         self.measurement_type = measurement_type
         self.scan_lenght = abs(self.THz_final_pos - self.THz_initial_pos)
+        self.imaging = imaging_checkbox
         if continuous_checkbox: # checked means continuous
             self.burst_duration = self.scan_lenght / self.scan_speed
             self.scan_type = 'Continuous'
@@ -835,48 +837,75 @@ class THzFunctionToolbox:
         """
         Purpose: Run one THz translation stage scan and acquire the corresponding lock-in voltages
         
-        Input: No input except for self where all the information is
+        Input:
+            - imaging: If True, acquire Heliotis images at each step; otherwise acquire lock-in voltages
         
         Output:
             - position: Array of positions over which the scan took place
-            - voltages: Measured voltages during the scan coming from the Lock-In
+            - voltages: Lock-in values, or a stack of Heliotis images when imaging is enabled
         """
+
+        # Check if imaging is requested and validate the scan type and spectrometer capabilities
+        if self.imaging:
+            if self.scan_type != 'Step':
+                raise ValueError('THz imaging can only be performed in step mode')
         
         # Initialize the scan
         print('Moving to initial position')
-        self.sendParameter.emit('THz stage speed', 10)                         # Set speed to a fast value (10 mm/s) for moving to the initial position
-        self.sendParameter.emit('THz stage target position', self.THz_initial_pos)  # Move the stage to the initial position
-        current_position = self.tstage.parameter_dict['THz stage position']    # Get current position from parameter dict
-        while not current_position == self.THz_initial_pos:                # Wait until initial position is reached
-            time.sleep(0.1)
+        self.sendParameter.emit('THz stage speed', 10)                             # Set speed to a fast value (10 mm/s) for moving to the initial position
+        self.sendParameter.emit('THz stage target position', self.THz_initial_pos) # Move the stage to the initial position
+        current_position = self.tstage.parameter_dict['THz stage position']        # Get current position from parameter dict
+        while not current_position == self.THz_initial_pos:                        # Wait until initial position is reached
+            time.sleep(0.1)                                                        # Wait for 100 ms before checking the position again to not overload the THz stage
             current_position = self.tstage.parameter_dict['THz stage position']    # Get current position from parameter dict
-        self.sendParameter.emit('THz stage speed', self.scan_speed)
+        self.sendParameter.emit('THz stage speed', self.scan_speed)                # Set speed to the user defined value for the scan
 
-        # Scanning
-        print('Starting position reached, starting scan')
-        clockbase, nodes, module = self.lock_in.DAQ_setup(self.burst_duration, self.spec_length)  # Configure UHF for burst acquisition with the defined burst duration and sampling rate
+        # Perform the scan and acquire data
+        print('Starting scan')
 
+        # Setup the lock-in for data acquisition if not imagning
+        if not self.imaging:
+            clockbase, nodes, module = self.lock_in.DAQ_setup(self.burst_duration, self.spec_length)  # Configure UHF for burst acquisition with the defined burst duration and sampling rate
+
+        # Perform the continuous scan if it has been selected
         if self.scan_type == 'Continuous':
-            self.sendParameter.emit('THz stage target position',self.THz_final_pos)           # Move the stage to the final position
-            voltages = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module) # Start UHF data acquisition during the scan
+            self.sendParameter.emit('THz stage target position',self.THz_final_pos)          # Move the stage to the final position
+            voltages = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module)    # Start UHF data acquisition during the scan
             positions = np.linspace(self.THz_initial_pos, self.THz_final_pos, len(voltages)) # Create a list of positions associated with the voltages
 
+        # Perform the step scan if it has been selected
         if self.scan_type == 'Step':
-            # Initialize lists to store data
-            positions = np.zeros(self.spec_length)
-            voltages = np.zeros(self.spec_length)
-            
+            # Initialize lists to store position and voltage data 
+            positions = np.zeros(self.spec_length) # Initialize an array to store positions
+            if self.imaging:                            # Initialize a list to store images if imaging is enabled
+                images = []
+            else:                                  # Initialize an array to store voltages if imaging is not enabled
+                voltages = np.zeros(self.spec_length)
+
+            # Scanning loop: Move the stage to each target position, wait for the system to settle, measure the exact position, and acquire data
             for i in range(self.spec_length):
                 self.acquisition_number = i
-                self.sendParameter.emit('THz stage target position',self.THz_scan_array[i])    # Move the stage to ith target position
-                # consider placeing wait time/while loop to make sure stage has reached its position
-                time.sleep(self.lock_in.time_constant * 3)                           # Wait for the filter of the lock-in to settle
-                positions[i] = self.tstage.parameter_dict['THz stage position']     # Measure the exact position of the stage
-                voltages[i] = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module) # Start UHF data acquisition during the scan
-                if self.measurement_type == 'Linear':
+                self.sendParameter.emit('THz stage target position',self.THz_scan_array[i])  # Move the stage to ith target position
+                time.sleep(self.lock_in.time_constant * 3)                                   # Wait for the filter of the lock-in to settle
+                positions[i] = self.tstage.parameter_dict['THz stage position']              # Measure the exact position of the stage
+                if not self.imaging:
+                    voltages[i] = THzFunctionToolbox.Plotter_acquire(self, clockbase, nodes, module) # Acquire the voltage with the UHF lock-in
+                else:
+                    image = np.asarray(self.spectrometer.get_THz_intensities())                                        # Acquire the image from the Heliotis
+                    images.append(image)                                                                               # Append the imgage to images
+                    self.sendProgress.emit(100 * self.scan_number * (i + 1) / (self.spec_length * self.averageing_nb)) # Update the progress bar
+                
+                # Emit the acquired data to be plotted in real-time
+                if self.imaging:
+                    self.plotDataSignal.emit(positions[i:i + 1].copy(), image[np.newaxis, ...], False)
+                elif self.measurement_type == 'Linear':
                     self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), False)
                 elif self.measurement_type == 'Pump-Probe':
                     self.plotDataSignal.emit(positions[:i + 1].copy(), voltages[:i + 1].copy(), self.PumpProbe_scan_number, False)
+        
+        # Return the acquired data
+            if self.imaging:
+                return positions, np.stack(images, axis=0)
         return positions, voltages
 
     @staticmethod
@@ -907,14 +936,17 @@ class THzLinearMeasurement(QtCore.QThread):
     sendParameter = QtCore.pyqtSignal(str, float)
     plotDataSignal = QtCore.pyqtSignal(np.ndarray, np.ndarray, bool)    # Internal signal (To make sure Qt widgets is accessed from the GUI thread)
 
-    def __init__(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, averaging):
+    def __init__(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, imaging_checkbox, averaging):
         super(THzLinearMeasurement, self).__init__()
 
         # Store parameters
-        THzFunctionToolbox.BasicParameterStorage(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, averaging, 'Linear')
+        THzFunctionToolbox.BasicParameterStorage(self, devices, plot_widget, start_step_stop, scan_speed, continuous_checkbox, averaging, 'Linear', imaging_checkbox)
 
-        # Connect the plot_linear_THz_data function to the plotData signal
-        self.plotDataSignal.connect(self.plot_linear_THz_data)
+        # Connect the plot functions to the plotData signal
+        if self.imaging == False:
+            self.plotDataSignal.connect(self.plot_linear_THz_data)
+        else:
+            self.plotDataSignal.connect(self.plot_THz_imaging_data)
 
     def run(self):
         """
@@ -945,9 +977,9 @@ class THzLinearMeasurement(QtCore.QThread):
         Purpose: Plot the result of the linear THz measurement
         
         Inputs:
-            - pos: Array of the positions over which the scan took place
-            - voltages: Voltage measured during the scan
-            - save_data: Whether to send the result to DataHandling for saving
+            - pos: Array of THz positions over which the scan took place
+            - voltages: Image stack with shape (positions, camera height, camera width)
+            - save_data: Signal flag indicating that the scan is complete
 
         Output: There is no actual output (data is plotted and sent to dataHandling for saving)
         """
@@ -966,8 +998,45 @@ class THzLinearMeasurement(QtCore.QThread):
 
         if save_data:
             # Send the final data to DataHandling for saving
-            time_attribute = np.array([0, time_array[-1], len(pos)]) # Create time attribute to be saved in the H5 file. This will prevent overflowing the H5 attribute while allowing to reconstruct the time array from the attribute when loading the data in mdsam
-            self.sendSpectrum.emit(time_attribute, voltages * 1e6)
+            time_attrs = np.array([time_array[0], time_array[-1], len(time_array)])
+            self.sendSpectrum.emit(time_attrs, (voltages * 1e6).reshape(1, -1))
+
+    def plot_THz_imaging_data(self, pos, voltages, save_data):
+        """
+        Purpose: Display the latest Heliotis frame from a stepped THz imaging scan.
+        
+        Inputs:
+            - pos: Array of the positions over which the scan took place
+            - voltages: Voltage measured during the scan
+            - save_data: Whether to send the result to DataHandling for saving
+
+        Output: Displays the latest camera frame and retains the full image stack and delay axis on self.
+        """
+        
+        image_stack = np.asarray(voltages)  # Convert the list of images to a numpy array with shape (positions, camera height, camera width)
+
+        # Conversion of positions to time
+        time_array = THzFunctionToolbox.position_to_time(self, self.THz_scan_array, inv = True)
+        if len(time_array) > 1 and time_array[0] > time_array[-1]:
+            time_array = time_array[::-1]
+            image_stack = image_stack[::-1]
+
+        if not hasattr(self, 'linear_image'):
+            self.linear_image = pg.ImageItem(axisOrder='row-major')
+            self.linear_image.setColorMap(pg.colormap.get('viridis'))
+            self.plot_widget.clear()
+            self.plot_widget.addItem(self.linear_image)
+            self.plot_widget.setLabel('bottom', 'Camera pixel (x)')
+            self.plot_widget.setLabel('left', 'Camera pixel (y)')
+
+        self.linear_image_positions = time_array.copy()
+        self.linear_image_data = image_stack.copy()
+        self.linear_image.setImage(self.linear_image_data[-1], autoLevels=True)
+
+        if save_data:
+            pixel_axis = np.arange(1, image_stack.shape[-1] + 1)
+            for image in self.linear_image_data:
+                self.sendSpectrum.emit(pixel_axis, image)
 
     def stop(self):
         self.terminate = True
@@ -1089,8 +1158,8 @@ class THzPumpProbeMeasurement(QtCore.QThread):
 
         if save_data:
             # Send the completed data to DataHandling for saving
-            time_attribute = np.array([0, THz_time_array[-1], len(pos)]) # Create time attribute to be saved in the H5 file. This will prevent overflowing the H5 attribute while allowing to reconstruct the time array from the attribute when loading the data in mdsam
-            self.sendSpectrum.emit(time_attribute, voltages * 1e6)
+            time_attrs = np.array([THz_time_array[0], THz_time_array[-1], len(THz_time_array)])
+            self.sendSpectrum.emit(time_attrs, (voltages * 1e6).reshape(1, -1))
 
     def stop(self):
         self.terminate = True
@@ -1197,6 +1266,7 @@ class THzFT:
                 colorbar.setImageItem(pump_probe_fft_image)
                 colorbar.setLevels(levels, update_items=False)
                 colorbar.getAxis('right').setLabel(colorbar_label)
+
 # Measurement to continuously view spectra
 class ViewDemodMeasurement(QtCore.QThread):
     # set used signal types, destination is set in main script
